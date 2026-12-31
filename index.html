@@ -380,6 +380,29 @@ document.getElementById('shareOrder').addEventListener('click',async()=>{
 (function(){
 "use strict";
 var CMS_KEY="resinStonsCmsV1", PASS_KEY="resinStonsAdminPassV1", SESSION_KEY="resinStonsAdminSession";
+/* رابط خدمة الحفظ السحابي المجانية (Cloudflare Worker). يتحط هنا بعد إنشاء الحساب المجاني ونشر الخدمة، مثال: https://resin-stons-cms.اسمك.workers.dev
+   طول ما هو فاضي، اللوحة بتشتغل محليًا على نفس الجهاز بس. */
+var CLOUD_API="https://resin-stons-cms.anaas-mustafa39.workers.dev";
+var cloudState=null;
+function cloudOn(){return !!CLOUD_API;}
+function cloudToken(){try{return sessionStorage.getItem("resinStonsCloudToken")||"";}catch(e){return "";}}
+function cloudFetch(path,opts){
+ opts=opts||{};opts.headers=Object.assign({"Content-Type":"application/json"},opts.headers||{});
+ if(cloudToken())opts.headers["Authorization"]="Bearer "+cloudToken();
+ return fetch(CLOUD_API.replace(/\/+$/,"")+path,opts).then(function(r){
+  return r.json().catch(function(){return {};}).then(function(data){
+   if(!r.ok){var err=new Error(data.error||("http_"+r.status));err.status=r.status;throw err;}
+   return data;});});
+}
+function cloudLoad(silent){
+ if(!cloudOn())return Promise.resolve(null);
+ return cloudFetch("/api/content").then(function(data){
+  cloudState=data.content||null;applyState(currentState());
+  var panelEl=document.getElementById("resinAdmin");
+  if(panelEl&&panelEl.classList.contains("open")&&isLogged()&&draft){renderAdmin();}
+  return cloudState;
+ }).catch(function(){if(!silent)status("مش عارفين نوصل لخدمة الحفظ دلوقتي، الموقع شغال بالمحتوى الحالي.");return null;});
+}
 var INITIAL_HASH="4219501372091433";
 function hashPw(pw){var str="resin-stons-admin:"+pw,h1=0xdeadbeef^2027,h2=0x41c6ce57^2027;
  for(var i=0;i<str.length;i++){var ch=str.charCodeAt(i);h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}
@@ -431,7 +454,7 @@ var defaultLogoImgs=$$('img[alt="لوجو Resin Stons"]').map(function(i){return
 
 function loadState(){try{var raw=localStorage.getItem(CMS_KEY);if(raw)return JSON.parse(raw);}catch(e){}return null;}
 function currentState(){
- var st=loadState()||{};
+ var st=(cloudOn()&&cloudState)?cloudState:(loadState()||{});
  return {
   texts:Object.assign({},defaults.texts,st.texts||{}),
   heroTitle:st.heroTitle!=null?st.heroTitle:defaults.heroTitle,
@@ -475,11 +498,15 @@ function applyState(st){
   for(var i=0;i<oType.options.length;i++){if(oType.options[i].text===cur){oType.selectedIndex=i;break;}}}
 }
 applyState(currentState());
+if(cloudOn()){cloudLoad(true);setInterval(function(){
+ var panelEl=document.getElementById("resinAdmin");
+ if(document.visibilityState==="visible"&&!(panelEl&&panelEl.classList.contains("open")))cloudLoad(true);
+},60000);}
 
 /* ===== واجهة اللوحة ===== */
 var panel=document.getElementById("resinAdmin");
 var draft=null;
-function isLogged(){try{return sessionStorage.getItem(SESSION_KEY)==="1";}catch(e){return false;}}
+function isLogged(){try{return sessionStorage.getItem(SESSION_KEY)==="1"&&(!cloudOn()||!!cloudToken());}catch(e){return false;}}
 function openPanel(){panel.classList.add("open");document.body.style.overflow="hidden";if(isLogged())renderAdmin();else renderLogin();}
 function closePanel(){panel.classList.remove("open");document.body.style.overflow="";if(location.hash==="#admin")history.replaceState(null,"",location.pathname+location.search);}
 function status(msg){var el=document.getElementById("raStatus");if(el){el.style.display="block";el.textContent=msg;el.scrollIntoView({behavior:"smooth",block:"center"});}}
@@ -495,6 +522,16 @@ function renderLogin(){
  document.getElementById("raBack").onclick=closePanel;
  document.getElementById("raLoginForm").onsubmit=function(e){e.preventDefault();
   var pw=document.getElementById("raPass").value;
+  if(cloudOn()){
+   status("جاري الدخول…");
+   cloudFetch("/api/login",{method:"POST",body:JSON.stringify({password:pw})}).then(function(data){
+    try{sessionStorage.setItem("resinStonsCloudToken",data.token);sessionStorage.setItem(SESSION_KEY,"1");}catch(err){}
+    return cloudLoad(true);
+   }).then(function(){renderAdmin();}).catch(function(err){
+    status(err&&err.status===429?"محاولات كتير غلط، استني ربع ساعة وجرّبي تاني 🤍":
+     err&&err.status===401?"كلمة السر مش صح، جرّبي تاني 🤍":"مش عارفين نوصل لخدمة الحفظ، اتأكدي من النت وجرّبي تاني 🤍");});
+   return;
+  }
   var saved=null;try{saved=localStorage.getItem(PASS_KEY);}catch(err){}
   if(hashPw(pw)===(saved||INITIAL_HASH)){try{sessionStorage.setItem(SESSION_KEY,"1");}catch(err){}renderAdmin();}
   else status("كلمة السر مش صح، جرّبي تاني 🤍");};
@@ -511,7 +548,9 @@ function renderAdmin(keepDraft){
  '<button class="ra-btn ghost" id="raView" type="button">شوفي الموقع</button>'+
  '<button class="ra-btn ghost" id="raLogout" type="button">خروج</button></div>'+
  '<div class="ra-status" id="raStatus"></div>'+
- '<div class="ra-card"><h3>إزاي اللوحة بتشتغل؟</h3><p class="ra-note">عدّلي أي نص أو صورة واضغطي «حفظ التعديلات»، والتعديل هيظهر على الموقع فورًا على نفس الجهاز والمتصفح. مهم: اعملي «تصدير نسخة احتياطية» بعد كل تعديل مهم واحفظي الملف عندك، عشان تقدري تستورديه على أي جهاز تاني أو لو اتمسحت بيانات المتصفح.</p></div>';
+ '<div class="ra-card"><h3>إزاي اللوحة بتشتغل؟</h3><p class="ra-note">'+(cloudOn()?
+  "عدّلي أي نص أو صورة واضغطي «حفظ التعديلات»، والتعديل هيتحفظ على خدمة الموقع ويظهر لكل الزوار فورًا من أي جهاز. واعملي «تصدير نسخة احتياطية» بعد كل تعديل مهم واحفظي الملف عندك للأمان.":
+  "عدّلي أي نص أو صورة واضغطي «حفظ التعديلات»، والتعديل هيظهر على الموقع فورًا على نفس الجهاز والمتصفح. مهم: اعملي «تصدير نسخة احتياطية» بعد كل تعديل مهم واحفظي الملف عندك، عشان تقدري تستورديه على أي جهاز تاني أو لو اتمسحت بيانات المتصفح.")+'</p></div>';
 
  h+='<div class="ra-card"><h3>النصوص الأساسية</h3><div class="ra-grid">';
  h+=area("العنوان الرئيسي (كل سطر لوحده)",draft.heroTitle,'data-bind="heroTitle"');
@@ -587,6 +626,21 @@ function collect(){
 }
 function save(){
  collect();
+ if(cloudOn()){
+  status("جاري الحفظ على خدمة الموقع…");
+  cloudFetch("/api/content",{method:"POST",body:JSON.stringify({content:draft})}).then(function(data){
+   cloudState=data.content;draft=currentState();
+   try{localStorage.setItem(CMS_KEY,JSON.stringify(draft));}catch(e){}
+   applyState(draft);renderAdminKeep();
+   status("اتحفظت التعديلات ✅ وظهرت لكل الزوار فورًا من أي جهاز. ما تنسيش تصدير نسخة احتياطية.");
+  }).catch(function(err){
+   if(err&&err.status===401){try{sessionStorage.removeItem("resinStonsCloudToken");sessionStorage.removeItem(SESSION_KEY);}catch(e){}
+    renderLogin();status("جلستك خلصت، ادخلي كلمة السر تاني عشان تحفظي 🤍");}
+   else if(err&&err.status===413)status("في صورة كبيرة زيادة عن اللازم، جرّبي صورة أصغر وبعدين احفظي تاني.");
+   else status("الحفظ ما تمش، اتأكدي من النت واضغطي حفظ تاني. تعديلاتك لسه موجودة في اللوحة.");
+  });
+  return true;
+ }
  try{localStorage.setItem(CMS_KEY,JSON.stringify(draft));}
  catch(e){status("المساحة مش كفاية لحفظ الصور دي على الجهاز. جرّبي صور أصغر أو احذفي صور زيادة، وبعدين احفظي تاني.");return false;}
  applyState(draft);
@@ -597,10 +651,15 @@ function readImage(file,cb){
  if(!file)return;
  var reader=new FileReader();
  reader.onload=function(){var img=new Image();img.onload=function(){
-   var max=1200,scale=Math.min(1,max/Math.max(img.width,img.height));
+   var max=1000,scale=Math.min(1,max/Math.max(img.width,img.height));
    var c=document.createElement("canvas");c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);
    c.getContext("2d").drawImage(img,0,0,c.width,c.height);
-   cb(c.toDataURL("image/jpeg",0.82));};
+   var url=c.toDataURL("image/jpeg",0.78);
+   if(url.length>1300000){var c2=document.createElement("canvas");
+    c2.width=Math.round(c.width*0.7);c2.height=Math.round(c.height*0.7);
+    c2.getContext("2d").drawImage(c,0,0,c2.width,c2.height);
+    url=c2.toDataURL("image/jpeg",0.65);}
+   cb(url);};
   img.onerror=function(){status("الصورة دي مش عارفة تتفتح، جرّبي صورة تانية.");};
   img.src=reader.result;};
  reader.readAsDataURL(file);
@@ -609,7 +668,7 @@ function bindAdmin(){
  document.getElementById("raSave").onclick=save;
  document.getElementById("raSaveTop").onclick=save;
  document.getElementById("raView").onclick=function(){collect();applyState(draft);closePanel();};
- document.getElementById("raLogout").onclick=function(){try{sessionStorage.removeItem(SESSION_KEY);}catch(e){}closePanel();};
+ document.getElementById("raLogout").onclick=function(){try{sessionStorage.removeItem(SESSION_KEY);sessionStorage.removeItem("resinStonsCloudToken");}catch(e){}closePanel();};
  $$("[data-img]",panel).forEach(function(inp){inp.onchange=function(){var key=inp.dataset.img;readImage(inp.files[0],function(url){collect();draft[key]=url;renderAdminKeep();status("اتجهزت الصورة الجديدة، اضغطي حفظ التعديلات عشان تثبت.");});};});
  $$("[data-p-img]",panel).forEach(function(inp){inp.onchange=function(){var i=+inp.dataset.pImg;readImage(inp.files[0],function(url){collect();draft.products[i].img={u:url};renderAdminKeep();status("اتجهزت صورة القطعة، اضغطي حفظ التعديلات عشان تثبت.");});};});
  $$("[data-g-img]",panel).forEach(function(inp){inp.onchange=function(){var i=+inp.dataset.gImg;readImage(inp.files[0],function(url){collect();draft.gallery[i].img={u:url};renderAdminKeep();status("اتجهزت الصورة، اضغطي حفظ التعديلات عشان تثبت.");});};});
@@ -627,14 +686,32 @@ function bindAdmin(){
  document.getElementById("raImport").onchange=function(e){var f=e.target.files[0];if(!f)return;
   var r=new FileReader();r.onload=function(){try{var data=JSON.parse(r.result);
    if(!data||!data.texts||!data.products)throw new Error("bad");
-   localStorage.setItem(CMS_KEY,JSON.stringify(data));applyState(currentState());renderAdmin();
-   status("اتستوردت النسخة ✅ وظهرت على الموقع.");}
+   if(cloudOn()){draft=data;renderAdminKeep();save();}
+   else{localStorage.setItem(CMS_KEY,JSON.stringify(data));applyState(currentState());renderAdmin();
+   status("اتستوردت النسخة ✅ وظهرت على الموقع.");}}
    catch(err){status("الملف ده مش نسخة احتياطية صحيحة من الموقع.");}};
   r.readAsText(f);};
- document.getElementById("raReset").onclick=function(){if(confirm("رجوع لكل المحتوى الأصلي وحذف تعديلاتك من الجهاز ده؟")){
-  try{localStorage.removeItem(CMS_KEY);}catch(e){}applyState(currentState());renderAdmin();status("رجعنا للمحتوى الأصلي.");}};
+ document.getElementById("raReset").onclick=function(){
+  if(!confirm(cloudOn()?"رجوع لكل المحتوى الأصلي وحذف تعديلاتك من الموقع لكل الزوار؟":"رجوع لكل المحتوى الأصلي وحذف تعديلاتك من الجهاز ده؟"))return;
+  if(cloudOn()){
+   cloudFetch("/api/content",{method:"DELETE"}).then(function(){
+    cloudState=null;try{localStorage.removeItem(CMS_KEY);}catch(e){}
+    applyState(currentState());renderAdmin();status("رجعنا للمحتوى الأصلي لكل الزوار.");
+   }).catch(function(){status("الحذف ما تمش، اتأكدي من النت وجرّبي تاني.");});
+   return;
+  }
+  try{localStorage.removeItem(CMS_KEY);}catch(e){}applyState(currentState());renderAdmin();status("رجعنا للمحتوى الأصلي.");};
  document.getElementById("raChangePass").onclick=function(){
   var oldPw=document.getElementById("raOldPass").value,newPw=document.getElementById("raNewPass").value,newPw2=document.getElementById("raNewPass2").value;
+  if(newPw.length<6){status("كلمة السر الجديدة لازم ٦ حروف على الأقل.");return;}
+  if(newPw!==newPw2){status("كلمتين السر الجديدتين مش زي بعض.");return;}
+  if(cloudOn()){
+   cloudFetch("/api/change-password",{method:"POST",body:JSON.stringify({currentPassword:oldPw,newPassword:newPw})}).then(function(){
+    document.getElementById("raOldPass").value="";document.getElementById("raNewPass").value="";document.getElementById("raNewPass2").value="";
+    status("اتغيرت كلمة السر ✅ استخدمي الجديدة من المرة الجاية على أي جهاز.");
+   }).catch(function(err){status(err&&err.status===401?"كلمة السر الحالية مش صح.":"تغيير كلمة السر ما تمش، اتأكدي من النت وجرّبي تاني.");});
+   return;
+  }
   var saved=null;try{saved=localStorage.getItem(PASS_KEY);}catch(e){}
   if(hashPw(oldPw)!==(saved||INITIAL_HASH)){status("كلمة السر الحالية مش صح.");return;}
   if(newPw.length<6){status("كلمة السر الجديدة لازم ٦ حروف على الأقل.");return;}
